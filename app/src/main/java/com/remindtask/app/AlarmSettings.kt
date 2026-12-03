@@ -34,7 +34,7 @@ class AlarmSettings:Activity(){
   label("Tela cheia: "+if(full) "autorizada" else "não autorizada")
   label("Alarmes exatos: "+if(exact) "autorizados" else "não autorizados")
   label("Notificações: "+if(nm.areNotificationsEnabled()) "autorizadas" else "desativadas")
-  val channel=nm.getNotificationChannel("alarm_screen_v5")
+  val channel=nm.getNotificationChannel("alarm_screen_v6")
   if(channel!=null)label("Canal de alarme: importância ${channel.importance} (4 = alta)")
   if(!full && Build.VERSION.SDK_INT>=34)button("Autorizar tela cheia"){startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,Uri.parse("package:$packageName")))}
   if(!exact && Build.VERSION.SDK_INT>=31)button("Autorizar alarmes exatos"){startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,Uri.parse("package:$packageName")))}
@@ -51,6 +51,7 @@ class AlarmSettings:Activity(){
   fun test(seconds:Int){val t=JSONObject().put("id",AlarmPreferences.TEST_ID).put("title","Teste de alarme").put("alarm",true).put("done",false).put("at",System.currentTimeMillis()+seconds*1000L);Store.update(this,t);if(seconds==0){startForegroundService(Intent(this,AlarmSoundService::class.java).putExtra("id",AlarmPreferences.TEST_ID));startActivity(Intent(this,AlarmScreen::class.java).putExtra("id",AlarmPreferences.TEST_ID))}else{val ok=Alarms.schedule(this,t);Toast.makeText(this,if(ok) "Bloqueie a tela agora: teste em $seconds segundos" else "Não foi possível agendar",Toast.LENGTH_LONG).show()}}
   button("Testar tela agora"){test(0)}
   button("Testar com tela bloqueada em 30 segundos"){test(30)}
+  button("Ver diagnóstico de erros"){val error=getSharedPreferences("alarm_diagnostics",0).getString("error","Nenhum erro registrado");AlertDialog.Builder(this).setTitle("Diagnóstico").setMessage(error).setPositiveButton("OK",null).show()}
   button("Voltar"){finish()}
  }
  @Deprecated("Android legacy picker") override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){super.onActivityResult(requestCode,resultCode,data);if(requestCode==10&&resultCode==RESULT_OK){@Suppress("DEPRECATION") val uri=data?.getParcelableExtra<Uri>(RingtoneManager.EXTRA_RINGTONE_PICKED_URI);if(uri!=null)p.edit().putString("sound",uri.toString()).apply();render()}}

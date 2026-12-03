@@ -18,7 +18,7 @@ class AlarmSoundService:Service(){
  override fun onBind(i:Intent?) : IBinder?=null
  companion object {
   fun notice(c:Context,id:Int,t:JSONObject,quiet:Boolean):Notification{
-   val channel=if(quiet)"alarm_screen_v5" else "alarms"
+   val channel=if(quiet)"alarm_screen_v6" else "alarms"
    val nm=c.getSystemService(NotificationManager::class.java)
    if(quiet){val ch=NotificationChannel(channel,"Alarmes em andamento",NotificationManager.IMPORTANCE_HIGH);ch.setSound(null,null);ch.enableVibration(false);ch.lockscreenVisibility=Notification.VISIBILITY_PUBLIC;nm.createNotificationChannel(ch)}
    val open=PendingIntent.getActivity(c,id,Intent(c,AlarmScreen::class.java).putExtra("id",id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -35,11 +35,7 @@ class AlarmSoundService:Service(){
   }
   val t=Store.find(this,id)?:run{stopSelf();return START_NOT_STICKY}
   active.add(id);startForeground(id,notice(this,id,t,true))
-  val nm=getSystemService(NotificationManager::class.java)
-  if(Build.VERSION.SDK_INT<34 || nm.canUseFullScreenIntent()){
-   try{startActivity(Intent(this,AlarmScreen::class.java).putExtra("id",id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))}catch(_:Exception){}
-  }
-  if(!players.containsKey(id))try{val p=android.media.MediaPlayer();p.setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build());try{p.setDataSource(this,AlarmPreferences.sound(this));p.prepare()}catch(e:Exception){p.reset();p.setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM).build());p.setDataSource(this,Settings.System.DEFAULT_ALARM_ALERT_URI);p.prepare()};p.isLooping=true;val volume=AlarmPreferences.prefs(this).getInt("volume",80)/100f;p.setVolume(volume,volume);p.start();players[id]=p}catch(_:Exception){}
+  if(!players.containsKey(id))try{val p=android.media.MediaPlayer();p.setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build());try{p.setDataSource(this,AlarmPreferences.sound(this));p.prepare()}catch(e:Exception){p.reset();p.setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM).build());p.setDataSource(this,Settings.System.DEFAULT_ALARM_ALERT_URI);p.prepare()};p.isLooping=true;val volume=AlarmPreferences.prefs(this).getInt("volume",80)/100f;p.setVolume(volume,volume);p.start();players[id]=p}catch(e:Exception){AlarmDiagnostics.record(this,e)}
   if(AlarmPreferences.prefs(this).getBoolean("vibrate",true))vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0,500,500),0))
   return START_NOT_STICKY
  }

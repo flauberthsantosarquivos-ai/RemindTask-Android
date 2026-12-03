@@ -27,7 +27,7 @@ object Alarms {
 object AlarmActions {
  fun finish(c:Context,id:Int,minutes:Int){
   val t=Store.find(c,id)?:return
-  if(id==AlarmPreferences.TEST_ID){Store.remove(c,id);c.startService(Intent(c,AlarmSoundService::class.java).setAction("stop").putExtra("id",id));return}
+  if(id==AlarmPreferences.TEST_ID && minutes<=0){Store.remove(c,id);c.startService(Intent(c,AlarmSoundService::class.java).setAction("stop").putExtra("id",id));return}
   if(minutes>0){t.put("at",System.currentTimeMillis()+minutes*60000L);t.put("scheduled",Alarms.schedule(c,t));Store.update(c,t)}
   else {
    t.put("done",true);t.put("completed",true);t.put("scheduled",false);Store.update(c,t);Alarms.cancel(c,id)
