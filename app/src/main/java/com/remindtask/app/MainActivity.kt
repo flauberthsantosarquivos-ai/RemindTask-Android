@@ -20,7 +20,7 @@ object Store {
 }
 object Alarms {
  fun pending(c:Context,id:Int)=PendingIntent.getBroadcast(c,id,Intent(c,AlarmReceiver::class.java).putExtra("id",id),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
- fun schedule(c:Context,t:JSONObject):Boolean { val m=c.getSystemService(AlarmManager::class.java); val at=t.getLong("at"); if(!t.optBoolean("alarm",true)||t.optBoolean("done")||at<=System.currentTimeMillis())return false; if(Build.VERSION.SDK_INT>=31&&!m.canScheduleExactAlarms())return false; return try {m.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pending(c,t.getInt("id")));true}catch(e:SecurityException){false} }
+ fun schedule(c:Context,t:JSONObject):Boolean { val m=c.getSystemService(AlarmManager::class.java); val at=t.getLong("at"); if(!t.optBoolean("alarm",true)||t.optBoolean("done")||at<=System.currentTimeMillis())return false; if(Build.VERSION.SDK_INT>=31&&!m.canScheduleExactAlarms())return false; return try {m.setAlarmClock(AlarmManager.AlarmClockInfo(at,PendingIntent.getActivity(c,t.getInt("id"),Intent(c,MainActivity::class.java),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)),pending(c,t.getInt("id")));true}catch(e:SecurityException){false} }
  fun cancel(c:Context,id:Int){c.getSystemService(AlarmManager::class.java).cancel(pending(c,id));c.getSystemService(NotificationManager::class.java).cancel(id)}
  fun channel(c:Context){val n=NotificationChannel("alarms","Alarmes de tarefas",NotificationManager.IMPORTANCE_HIGH);n.enableVibration(true);n.setSound(Settings.System.DEFAULT_ALARM_ALERT_URI,android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM).build());c.getSystemService(NotificationManager::class.java).createNotificationChannel(n)}
 }
@@ -51,12 +51,12 @@ class AlarmSoundService:Service(){
  override fun onBind(i:Intent?) : IBinder?=null
  companion object {
   fun notice(c:Context,id:Int,t:JSONObject,quiet:Boolean):Notification{
-   val channel=if(quiet)"alarm_screen_v3" else "alarms"
+   val channel=if(quiet)"alarm_screen_v4" else "alarms"
    val nm=c.getSystemService(NotificationManager::class.java)
-   if(quiet){val ch=NotificationChannel(channel,"Alarmes em andamento",NotificationManager.IMPORTANCE_HIGH);ch.setSound(null,null);ch.lockscreenVisibility=Notification.VISIBILITY_PUBLIC;nm.createNotificationChannel(ch)}
+   if(quiet){val ch=NotificationChannel(channel,"Alarmes em andamento",NotificationManager.IMPORTANCE_HIGH);ch.setSound(Settings.System.DEFAULT_ALARM_ALERT_URI,android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM).build());ch.enableVibration(true);ch.lockscreenVisibility=Notification.VISIBILITY_PUBLIC;nm.createNotificationChannel(ch)}
    val open=PendingIntent.getActivity(c,id,Intent(c,AlarmScreen::class.java).putExtra("id",id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
    fun action(a:String)=PendingIntent.getBroadcast(c,id,Intent(c,AlarmReceiver::class.java).setAction(a).putExtra("id",id),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-   return Notification.Builder(c,channel).setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("RemindTask • Alarme").setContentText(t.optString("title")).setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(true).setAutoCancel(false).setContentIntent(open).setFullScreenIntent(open,true).addAction(Notification.Action.Builder(null,"Concluir",action("done")).build()).addAction(Notification.Action.Builder(null,"Adiar 5 min",action("snooze")).build()).build()
+   return Notification.Builder(c,channel).setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("RemindTask • Alarme").setContentText(t.optString("title")).setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(true).setAutoCancel(false).setOnlyAlertOnce(true).setContentIntent(open).setFullScreenIntent(open,true).addAction(Notification.Action.Builder(null,"Concluir",action("done")).build()).addAction(Notification.Action.Builder(null,"Adiar 5 min",action("snooze")).build()).build()
   }
  }
  override fun onStartCommand(i:Intent?,flags:Int,startId:Int):Int{
@@ -68,6 +68,10 @@ class AlarmSoundService:Service(){
   }
   val t=Store.find(this,id)?:run{stopSelf();return START_NOT_STICKY}
   active.add(id);startForeground(id,notice(this,id,t,true))
+  val nm=getSystemService(NotificationManager::class.java)
+  if(Build.VERSION.SDK_INT<34 || nm.canUseFullScreenIntent()){
+   try{startActivity(Intent(this,AlarmScreen::class.java).putExtra("id",id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))}catch(_:Exception){}
+  }
   if(!players.containsKey(id))try{val p=android.media.MediaPlayer();p.setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build());p.setDataSource(this,Settings.System.DEFAULT_ALARM_ALERT_URI);p.isLooping=true;p.prepare();p.start();players[id]=p}catch(_:Exception){}
   return START_NOT_STICKY
  }
@@ -75,7 +79,7 @@ class AlarmSoundService:Service(){
 }
 class AlarmScreen:Activity(){
  private var alarmId=-1
- override fun onCreate(b:Bundle?){super.onCreate(b);if(Build.VERSION.SDK_INT>=27){setShowWhenLocked(true);setTurnScreenOn(true)}else{window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)};window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);show(intent)}
+ override fun onCreate(b:Bundle?){super.onCreate(b);if(Build.VERSION.SDK_INT>=27){setShowWhenLocked(true);setTurnScreenOn(true)}else{window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)};window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);window.decorView.systemUiVisibility=5894;show(intent)}
  override fun onNewIntent(i:Intent){super.onNewIntent(i);setIntent(i);show(i)}
  private fun show(i:Intent){alarmId=i.getIntExtra("id",-1);val t=Store.find(this,alarmId)?:run{finish();return};val panel=LinearLayout(this).apply{orientation=1;gravity=android.view.Gravity.CENTER;setPadding(40,40,40,40);setBackgroundColor(Color.rgb(16,24,39))};setContentView(panel)
  fun label(v:String,size:Float){panel.addView(TextView(this).apply{text=v;textSize=size;setTextColor(Color.WHITE);gravity=android.view.Gravity.CENTER;setPadding(0,20,0,20)})}
