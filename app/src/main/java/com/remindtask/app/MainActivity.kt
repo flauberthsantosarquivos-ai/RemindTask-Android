@@ -49,7 +49,7 @@ class AlarmReceiver:BroadcastReceiver(){override fun onReceive(c:Context,i:Inten
   Alarms.channel(c);c.getSystemService(NotificationManager::class.java).notify(id,AlarmSoundService.notice(c,id,t,false))
  }
 }}
-class BootReceiver:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){val a=Store.read(c);for(j in 0 until a.length())Alarms.schedule(c,a.getJSONObject(j))}}
+class BootReceiver:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){val a=Store.read(c);for(j in 0 until a.length())Alarms.schedule(c,a.getJSONObject(j));SyncJobs.enqueue(c)}}
 object Dates {
  fun next(t:JSONObject, after:Long):Long {
   val d=t.optString("task_date","");val time=t.optString("task_time","");if(d.length!=10||time.length<5)return -1
@@ -59,10 +59,10 @@ object Dates {
  }
 }
 class MainActivity:Activity(){
- private val url="https://hvmrawoywqtugmsnxoxo.supabase.co"
- private val key="sb_publishable_VbkdUjJ4ga5Nvu4Sh-cOUQ__H22tIyE"
  private val prefs by lazy{getSharedPreferences("cloud",0)}
- private var pushStatus="Aguardando registro";private var registeredPushToken="";private var token="";private var refresh="";private var rows=JSONArray();private var busy=false;private var filter=0
+ private lateinit var cloud:CloudSession 
+ private val token get()=cloud.token
+ private var pushStatus="Aguardando registro";private var registeredPushToken="";private var rows=JSONArray();private var busy=false;private var filter=0
  private lateinit var root:LinearLayout;private lateinit var status:TextView
  private val handler=Handler(Looper.getMainLooper());private val timer=object:Runnable{override fun run(){if(token.isNotEmpty()&&!busy)sync();handler.postDelayed(this,30000)}}
  private val blue=Color.rgb(37,99,235);private val ink=Color.rgb(24,39,60)
@@ -71,14 +71,14 @@ class MainActivity:Activity(){
  private fun btn(s:String,action:()->Unit)=Button(this).apply{text=s;isAllCaps=false;setTextColor(blue);setOnClickListener{action()}}
  private fun field(h:String,v:String="")=EditText(this).apply{hint=h;setText(v);textSize=16f;setSingleLine(true)}
  private fun base(){root=LinearLayout(this).apply{orientation=1;setPadding(dp(20),dp(40),dp(20),dp(24));setBackgroundColor(Color.rgb(245,247,252))};setContentView(ScrollView(this).apply{addView(root)});root.addView(text("RemindTask",30f).apply{setTextColor(blue);setTypeface(null,1)});status=text("",13f);root.addView(status)}
- private fun request(path:String,method:String="GET",body:JSONObject?=null,auth:Boolean=true):String {val c=java.net.URL(url+path).openConnection() as java.net.HttpURLConnection;try{c.requestMethod=method;c.connectTimeout=15000;c.readTimeout=15000;c.setRequestProperty("apikey",key);c.setRequestProperty("Content-Type","application/json");c.setRequestProperty("Prefer",if(path.startsWith("/rest/v1/device_tokens") && method=="POST") "resolution=merge-duplicates,return=minimal" else "return=representation");if(auth)c.setRequestProperty("Authorization","Bearer $token");if(body!=null){c.doOutput=true;c.outputStream.use{it.write(body.toString().toByteArray())}};val code=c.responseCode;val out=(if(code in 200..299)c.inputStream else c.errorStream)?.bufferedReader()?.use{it.readText()}?:"";if(code !in 200..299)throw java.io.IOException("HTTP $code: $out");return out}finally{c.disconnect()}}
- private fun session(j:JSONObject){token=j.getString("access_token");refresh=j.getString("refresh_token");prefs.edit().putString("refresh",refresh).apply()}
- private fun api(path:String,method:String="GET",body:JSONObject?=null):String{try{return request(path,method,body)}catch(e:java.io.IOException){if(!e.message.orEmpty().startsWith("HTTP 401")||refresh.isEmpty())throw e;session(JSONObject(request("/auth/v1/token?grant_type=refresh_token","POST",JSONObject().put("refresh_token",refresh),false)));return request(path,method,body)}}
- private fun work(job:()->Unit,ok:()->Unit={render()}){if(busy)return;busy=true;status.text="Sincronizando…";Thread{try{job();runOnUiThread{busy=false;ok()}}catch(e:Exception){runOnUiThread{busy=false;status.text="Falha: ${e.message}";Toast.makeText(this,"Não foi possível sincronizar",Toast.LENGTH_LONG).show()}}}.start()}
- override fun onCreate(b:Bundle?){super.onCreate(b);Alarms.channel(this);login();refresh=prefs.getString("refresh","")?:"";if(refresh.isNotEmpty())work({session(JSONObject(request("/auth/v1/token?grant_type=refresh_token","POST",JSONObject().put("refresh_token",refresh),false)));load()});if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),1)}
+ private fun request(path:String,method:String="GET",body:JSONObject?=null,auth:Boolean=true)=cloud.request(path,method,body,auth)
+ private fun session(j:JSONObject)=cloud.session(j)
+ private fun api(path:String,method:String="GET",body:JSONObject?=null)=cloud.api(path,method,body)
+ private fun work(job:()->Unit,ok:()->Unit={render()}){if(busy)return;busy=true;status.text="Sincronizando…";Thread{try{synchronized(SyncLock.lock){cloud=CloudSession(this);job()};runOnUiThread{busy=false;ok()}}catch(e:Exception){runOnUiThread{busy=false;status.text="Falha: ${e.message}";Toast.makeText(this,"Não foi possível sincronizar",Toast.LENGTH_LONG).show()}}}.start()}
+ override fun onCreate(b:Bundle?){super.onCreate(b);cloud=CloudSession(this);Alarms.channel(this);login();if(cloud.refresh.isNotEmpty())work({cloud.restore();load();SyncJobs.periodic(this)});if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),1)}
  override fun onResume(){super.onResume();handler.removeCallbacks(timer);handler.postDelayed(timer,1000)}
  override fun onPause(){handler.removeCallbacks(timer);super.onPause()}
- private fun login(){base();root.addView(text("Sua agenda, em qualquer dispositivo",18f));val email=field("E-mail");val pass=field("Senha").apply{inputType=129};root.addView(email);root.addView(pass);root.addView(btn("Entrar"){val e=email.text.toString().trim();val p=pass.text.toString();work({session(JSONObject(request("/auth/v1/token?grant_type=password","POST",JSONObject().put("email",e).put("password",p),false)));load()})})}
+ private fun login(){base();root.addView(text("Sua agenda, em qualquer dispositivo",18f));val email=field("E-mail");val pass=field("Senha").apply{inputType=129};root.addView(email);root.addView(pass);root.addView(btn("Entrar"){val e=email.text.toString().trim();val p=pass.text.toString();work({session(JSONObject(request("/auth/v1/token?grant_type=password","POST",JSONObject().put("email",e).put("password",p),false)));load();SyncJobs.periodic(this)})})}
  private fun registerDevice(){
   try {
    val fcm=Tasks.await(FirebaseMessaging.getInstance().token,15,TimeUnit.SECONDS)
@@ -94,56 +94,11 @@ class MainActivity:Activity(){
    val fcm=registeredPushToken.ifEmpty{Tasks.await(FirebaseMessaging.getInstance().token,15,TimeUnit.SECONDS)}
    val encoded=java.net.URLEncoder.encode(fcm,"UTF-8")
    api("/rest/v1/device_tokens?token=eq."+encoded,"DELETE")
-  },{
    val a=Store.read(this);for(i in 0 until a.length())Alarms.cancel(this,a.getJSONObject(i).getInt("id"))
-   Store.save(this,JSONArray());prefs.edit().clear().apply();token="";refresh="";registeredPushToken="";pushStatus="Aguardando registro";rows=JSONArray();login()
-  })
+   Store.save(this,JSONArray());prefs.edit().clear().commit();getSharedPreferences("pending_done",0).edit().clear().commit();cloud=CloudSession(this);SyncJobs.cancel(this);registeredPushToken="";pushStatus="Aguardando registro";rows=JSONArray()
+  },{login()})
  }
- private fun load(){
-  val pending=getSharedPreferences("pending_done",0)
-  for(cloud in pending.all.keys){api("/rest/v1/tasks?id=eq."+cloud,"PATCH",JSONObject().put("completed",true).put("completed_at",java.time.Instant.now().toString()));pending.edit().remove(cloud).commit()}
-  val a=JSONArray(api("/rest/v1/tasks?select=*&order=task_date.asc,task_time.asc"))
-  val old=Store.read(this)
-  val previous=(0 until old.length()).map{old.getJSONObject(it)}.associateBy{it.getInt("id")};val test=previous[AlarmPreferences.TEST_ID]
-  val cache=JSONArray()
-  val now=System.currentTimeMillis()
-  val fields=listOf("task_date","task_time","recurrence","recurrence_days","alarm_enabled","completed")
-  for(i in 0 until a.length()){
-   val t=a.getJSONObject(i)
-   val id=t.getString("id").hashCode()
-   val prior=previous[id]
-   val copy=JSONObject(t.toString())
-   copy.put("cloud_id",t.getString("id"))
-   copy.put("id",id)
-   copy.put("done",t.optBoolean("completed"))
-   copy.put("alarm",t.optBoolean("alarm_enabled"))
-   val unchanged=prior!=null && fields.all{prior.optString(it)==t.optString(it)}
-   val at=if(unchanged && prior!=null && prior.optLong("at",-1)>0) prior.optLong("at") else Dates.next(t,now)
-   copy.put("at",at)
-   cache.put(copy)
-  }
-  if(test!=null)cache.put(test)
-  val ids=(0 until cache.length()).map{cache.getJSONObject(it).getInt("id")}.toSet()
-  previous.keys.filter{it !in ids}.forEach{Alarms.cancel(this,it)}
-  Store.save(this,cache)
-  for(i in 0 until cache.length()){
-   val t=cache.getJSONObject(i)
-   val id=t.getInt("id")
-   val prior=previous[id]
-   if(!t.optBoolean("alarm")||t.optBoolean("done")){
-    Alarms.cancel(this,id)
-   }else if(t.optLong("at")>now){
-    val scheduled=if(prior!=null && prior.optBoolean("scheduled") && prior.optInt("schedule_version")==5 && prior.optLong("at")==t.optLong("at") && fields.all{prior.optString(it)==t.optString(it)}) true else Alarms.schedule(this,t)
-    t.put("scheduled",scheduled);t.put("schedule_version",5)
-   }else{
-    if(prior==null || prior.optLong("at",-1)!=t.optLong("at",-1)) getSystemService(AlarmManager::class.java).cancel(Alarms.pending(this,id))
-    t.put("scheduled",false)
-   }
-  }
-  Store.save(this,cache)
-  rows=a
-  registerDevice()
- }
+ private fun load(){ rows=cloud.load(); registerDevice() }
 
  private fun sync(){work({load()})}
  private fun mutate(t:JSONObject?,body:JSONObject?,method:String){work({api("/rest/v1/tasks"+(if(t==null)"" else "?id=eq."+t.getString("id")),method,body);load()})}
