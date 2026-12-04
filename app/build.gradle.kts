@@ -12,8 +12,8 @@ android {
         applicationId = "com.remindtask.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.8"
+        versionCode = 20
+        versionName = "2.0"
     }
 
     compileOptions {
@@ -27,6 +27,7 @@ android {
 }
 
 dependencies {
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
     implementation("com.google.firebase:firebase-messaging")
 }
