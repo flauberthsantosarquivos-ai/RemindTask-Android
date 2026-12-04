@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "387875661275",
+    "project_id": "remindtask-a6f73",
+    "storage_bucket": "remindtask-a6f73.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:387875661275:android:62cd12e0a59828177173fe",
+        "android_client_info": {
+          "package_name": "com.remindtask.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDyXijHBBX3wgr1XhQk_M_l18YRP3fqXOw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
