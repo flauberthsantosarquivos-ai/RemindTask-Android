@@ -35,6 +35,12 @@ class AlarmSoundService:Service(){
   }
   val t=Store.find(this,id)?:run{stopSelf();return START_NOT_STICKY}
   active.add(id);startForeground(id,notice(this,id,t,true))
+  // Com a tela desbloqueada, reutiliza a atividade original do despertador.
+  val power=getSystemService(PowerManager::class.java)
+  val lock=getSystemService(KeyguardManager::class.java)
+  if(power.isInteractive && !lock.isKeyguardLocked && Settings.canDrawOverlays(this)){
+   try{startActivity(Intent(this,AlarmScreen::class.java).putExtra("id",id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))}catch(e:Exception){AlarmDiagnostics.record(this,e)}
+  }
   if(!players.containsKey(id))try{val p=android.media.MediaPlayer();p.setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build());try{p.setDataSource(this,AlarmPreferences.sound(this));p.prepare()}catch(e:Exception){p.reset();p.setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM).build());p.setDataSource(this,Settings.System.DEFAULT_ALARM_ALERT_URI);p.prepare()};p.isLooping=true;val volume=AlarmPreferences.prefs(this).getInt("volume",80)/100f;p.setVolume(volume,volume);p.start();players[id]=p}catch(e:Exception){AlarmDiagnostics.record(this,e)}
   if(AlarmPreferences.prefs(this).getBoolean("vibrate",true))vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0,500,500),0))
   return START_NOT_STICKY
