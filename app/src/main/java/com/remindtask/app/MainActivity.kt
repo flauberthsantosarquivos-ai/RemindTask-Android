@@ -28,14 +28,20 @@ object Alarms {
  fun channel(c:Context){val n=NotificationChannel("alarms","Alarmes de tarefas",NotificationManager.IMPORTANCE_HIGH);n.enableVibration(true);n.setSound(Settings.System.DEFAULT_ALARM_ALERT_URI,android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM).build());c.getSystemService(NotificationManager::class.java).createNotificationChannel(n)}
 }
 object AlarmActions {
- fun finish(c:Context,id:Int,minutes:Int){
+ fun finish(c:Context,id:Int,minutes:Int)=synchronized(SyncLock.lock){
   val t=Store.find(c,id)?:return
   if(id==AlarmPreferences.TEST_ID && minutes<=0){Store.remove(c,id);c.startService(Intent(c,AlarmSoundService::class.java).setAction("stop").putExtra("id",id));return}
-  if(minutes>0){t.put("at",System.currentTimeMillis()+minutes*60000L);t.put("scheduled",Alarms.schedule(c,t));Store.update(c,t)}
-  else {
+  if(minutes>0){if(!t.has("occurrence_date"))t.put("occurrence_date",Occurrences.date(t.optLong("at")));t.put("at",System.currentTimeMillis()+minutes*60000L);t.put("scheduled",Alarms.schedule(c,t));Store.update(c,t)}
+  else if(Occurrences.recurring(t)) {
+   val cloud=t.optString("cloud_id");val day=t.optString("occurrence_date",Occurrences.date(t.optLong("at")))
+   val payload=Occurrences.payload(cloud,day,true)
+   c.getSharedPreferences("pending_occurrences",0).edit().putString("$cloud/$day",payload.toString()).commit()
+   val states=t.optJSONObject("occurrences")?:JSONObject();states.put(day,payload);t.put("occurrences",states)
+   Alarms.cancel(c,id);val next=Dates.next(t,System.currentTimeMillis());t.put("at",next).put("occurrence_date",if(next>0)Occurrences.date(next) else "").put("done",false);t.put("scheduled",Alarms.schedule(c,t));Store.update(c,t);SyncJobs.enqueue(c)
+  } else {
    t.put("done",true);t.put("completed",true);t.put("scheduled",false);Store.update(c,t);Alarms.cancel(c,id)
    val cloud=t.optString("cloud_id","")
-   if(cloud.isNotEmpty())c.getSharedPreferences("pending_done",0).edit().putBoolean(cloud,true).commit()
+   if(cloud.isNotEmpty())c.getSharedPreferences("pending_done",0).edit().putBoolean(cloud,true).commit();SyncJobs.enqueue(c)
   }
   c.getSystemService(NotificationManager::class.java).cancel(id)
   c.startService(Intent(c,AlarmSoundService::class.java).setAction("stop").putExtra("id",id))
@@ -50,12 +56,21 @@ class AlarmReceiver:BroadcastReceiver(){override fun onReceive(c:Context,i:Inten
  }
 }}
 class BootReceiver:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){val a=Store.read(c);for(j in 0 until a.length())Alarms.schedule(c,a.getJSONObject(j));SyncJobs.enqueue(c)}}
+object Occurrences {
+ fun recurring(t:JSONObject)=t.optString("recurrence") in listOf("daily","weekly","custom","monthly")
+ fun date(at:Long)=java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
+ fun state(t:JSONObject,d:String)=t.optJSONObject("occurrences")?.optJSONObject(d)
+ fun done(t:JSONObject,d:String)=if(recurring(t)) state(t,d)?.optBoolean("completed")==true else t.optBoolean("completed")
+ fun excluded(t:JSONObject,d:String)=state(t,d)?.optBoolean("excluded")==true
+ fun blocked(t:JSONObject,d:String)=done(t,d)||excluded(t,d)
+ fun payload(id:String,d:String,done:Boolean,excluded:Boolean=false)=JSONObject().put("task_id",id).put("occurrence_date",d).put("completed",done).put("excluded",excluded).put("completed_at",if(done)java.time.Instant.now().toString() else JSONObject.NULL)
+}
 object Dates {
  fun next(t:JSONObject, after:Long):Long {
   val d=t.optString("task_date","");val time=t.optString("task_time","");if(d.length!=10||time.length<5)return -1
   val start=try{java.time.LocalDate.parse(d)}catch(e:Exception){return -1};val clock=try{java.time.LocalTime.parse(time.take(5))}catch(e:Exception){return -1};val zone=java.time.ZoneId.systemDefault();val today=java.time.Instant.ofEpochMilli(after).atZone(zone).toLocalDate();var day=if(start.isAfter(today))start else today
   val rec=t.optString("recurrence","none");val days=t.optJSONArray("recurrence_days")?:JSONArray()
-  for(i in 0..370){val dow=day.dayOfWeek.value%7;val match=when(rec){"daily"->true;"weekly","custom"->if(days.length()==0)day.dayOfWeek==start.dayOfWeek else (0 until days.length()).any{days.optInt(it,-1)==dow};"monthly"->day.dayOfMonth==start.dayOfMonth.coerceAtMost(day.lengthOfMonth());else->day==start};val at=day.atTime(clock).atZone(zone).toInstant().toEpochMilli();if(match&&at>after)return at;if(rec=="none")return -1;day=day.plusDays(1)};return -1
+  for(i in 0..370){val dow=day.dayOfWeek.value%7;val match=when(rec){"daily"->true;"weekly","custom"->if(days.length()==0)day.dayOfWeek==start.dayOfWeek else (0 until days.length()).any{days.optInt(it,-1)==dow};"monthly"->day.dayOfMonth==start.dayOfMonth.coerceAtMost(day.lengthOfMonth());else->day==start};val at=day.atTime(clock).atZone(zone).toInstant().toEpochMilli();if(match&&at>after&&!Occurrences.blocked(t,day.toString()))return at;if(rec=="none")return -1;day=day.plusDays(1)};return -1
  }
 }
 class MainActivity:Activity(){
@@ -125,7 +140,7 @@ class MainActivity:Activity(){
    val encoded=java.net.URLEncoder.encode(fcm,"UTF-8")
    api("/rest/v1/device_tokens?token=eq."+encoded,"DELETE")
    val a=Store.read(this);for(i in 0 until a.length())Alarms.cancel(this,a.getJSONObject(i).getInt("id"))
-   Store.save(this,JSONArray());prefs.edit().clear().commit();getSharedPreferences("pending_done",0).edit().clear().commit();cloud=CloudSession(this);SyncJobs.cancel(this);registeredPushToken="";pushStatus="Aguardando registro";rows=JSONArray()
+   Store.save(this,JSONArray());prefs.edit().clear().commit();getSharedPreferences("pending_done",0).edit().clear().commit();getSharedPreferences("pending_occurrences",0).edit().clear().commit();cloud=CloudSession(this);SyncJobs.cancel(this);registeredPushToken="";pushStatus="Aguardando registro";rows=JSONArray()
   },{login()})
  }
  private fun load(){ rows=cloud.load(); registerDevice() }
@@ -157,13 +172,16 @@ class MainActivity:Activity(){
   val start=origin.minusDays(((origin.dayOfWeek.value-first+7)%7).toLong())
   for(w in 0 until (if(monthly)6 else 1)){val line=LinearLayout(this);for(i in 0..6){val d=start.plusDays((w*7+i).toLong());val cell=TextView(this).apply{text=listOf("DOM","SEG","TER","QUA","QUI","SEX","SÁB")[d.dayOfWeek.value%7]+"\n"+d.dayOfMonth;gravity=17;textSize=12f;setTextColor(if(d==selectedDay)Color.WHITE else if(monthly&&d.month!=selectedDay.month)muted else ink);background=rounded(if(d==selectedDay)blue else cardColor,10);setPadding(0,dp(8),0,dp(8));setOnClickListener{selectedDay=d;render()}};line.addView(cell,LinearLayout.LayoutParams(0,-2,1f).apply{setMargins(dp(2),dp(2),dp(2),dp(2))})};root.addView(line)}
  }
+ private fun occurrenceChange(t:JSONObject,d:String,done:Boolean,excluded:Boolean=false){work({cloud.writeOccurrence(Occurrences.payload(t.getString("id"),d,done,excluded));load()})}
  private fun taskCard(t:JSONObject){
-  val done=t.optBoolean("completed");val color=when{done->Color.rgb(22,163,74);t.optString("priority") in listOf("urgente","urgent")->Color.rgb(220,38,38);t.optString("priority") in listOf("alta","high")->Color.rgb(217,119,6);else->blue}
+  val day=if(page==2)Store.find(this,t.getString("id").hashCode())?.optString("occurrence_date")?.takeIf{it.isNotBlank()}?:selectedDay.toString() else selectedDay.toString()
+  val recurring=Occurrences.recurring(t);val valid=!recurring||runCatching{occurs(t,java.time.LocalDate.parse(day))}.getOrDefault(false)
+  val done=Occurrences.done(t,day);val color=when{done->Color.rgb(22,163,74);t.optString("priority") in listOf("urgente","urgent")->Color.rgb(220,38,38);t.optString("priority") in listOf("alta","high")->Color.rgb(217,119,6);else->blue}
   val card=LinearLayout(this).apply{gravity=android.view.Gravity.CENTER_VERTICAL;background=rounded(cardColor,14);setPadding(dp(8),dp(if(detailed)14 else 6),dp(8),dp(if(detailed)14 else 6))}
   card.addView(android.view.View(this).apply{background=rounded(color,4)},LinearLayout.LayoutParams(dp(4),dp(58)))
-  val check=CheckBox(this).apply{buttonTintList=android.content.res.ColorStateList.valueOf(color);isChecked=done;contentDescription="Concluir "+t.optString("title");setOnClickListener{val value=isChecked;if(t.optString("recurrence","none")!="none"){isChecked=done;AlertDialog.Builder(this@MainActivity).setMessage("A conclusão individual de recorrências ainda não está disponível. Alterar a série inteira?").setNegativeButton("Cancelar",null).setPositiveButton("Alterar série"){_,_->mutate(t,JSONObject().put("completed",value).put("completed_at",if(value)java.time.Instant.now().toString() else JSONObject.NULL),"PATCH")}.show()}else mutate(t,JSONObject().put("completed",value).put("completed_at",if(value)java.time.Instant.now().toString() else JSONObject.NULL),"PATCH")}};card.addView(check)
+  val check=CheckBox(this).apply{buttonTintList=android.content.res.ColorStateList.valueOf(color);isChecked=done;contentDescription="Concluir "+t.optString("title");isEnabled=valid&&!busy;setOnClickListener{val value=isChecked;isChecked=done;if(recurring)occurrenceChange(t,day,value) else mutate(t,JSONObject().put("completed",value).put("completed_at",if(value)java.time.Instant.now().toString() else JSONObject.NULL),"PATCH")}};card.addView(check)
   val body=LinearLayout(this).apply{orientation=1};body.addView(text(t.optString("title"),15f).apply{setTypeface(null,1);if(done)paintFlags=paintFlags or android.graphics.Paint.STRIKE_THRU_TEXT_FLAG});val rec=when(t.optString("recurrence")){"daily"->"Diária";"weekly"->"Semanal";"custom"->"Personalizada";"monthly"->"Mensal";else->"Única"};body.addView(text(listOf(t.optString("task_time","").take(5),rec,if(t.optBoolean("alarm_enabled"))"🔔" else "").filter{it.isNotBlank()}.joinToString(" · "),12f).apply{setTextColor(muted)});if(detailed&&t.optString("description").isNotBlank()&&!t.isNull("description"))body.addView(text(t.optString("description"),13f));if(page==2||filter==1)body.addView(text(dayOf(t)?.toString()?:"Sem data",12f));weighted(card,body)
-  val menu=btn("⋮"){};menu.contentDescription="Opções da tarefa";menu.setOnClickListener{PopupMenu(this,menu).apply{getMenu().add("Editar");getMenu().add("Excluir série / tarefa");setOnMenuItemClickListener{item->if(item.title=="Editar")edit(t) else AlertDialog.Builder(this@MainActivity).setMessage("Excluir esta tarefa e todas as suas recorrências?").setNegativeButton("Cancelar",null).setPositiveButton("Excluir"){_,_->mutate(t,null,"DELETE")}.show();true};show()}};card.addView(menu);root.addView(card,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(8)})
+  val menu=btn("⋮"){};menu.contentDescription="Opções da tarefa";menu.setOnClickListener{PopupMenu(this,menu).apply{getMenu().add("Editar");if(recurring&&valid)getMenu().add("Excluir somente $day");if(recurring&&t.optBoolean("completed"))getMenu().add("Reativar série antiga");getMenu().add("Excluir série / tarefa");setOnMenuItemClickListener{item->if(item.title=="Editar")edit(t) else if(item.title=="Reativar série antiga")mutate(t,JSONObject().put("completed",false).put("completed_at",JSONObject.NULL),"PATCH") else if(item.title.toString().startsWith("Excluir somente"))AlertDialog.Builder(this@MainActivity).setMessage("Excluir apenas a ocorrência de $day?").setNegativeButton("Cancelar",null).setPositiveButton("Excluir"){_,_->occurrenceChange(t,day,false,true)}.show() else AlertDialog.Builder(this@MainActivity).setMessage("Excluir esta tarefa e todas as suas recorrências?").setNegativeButton("Cancelar",null).setPositiveButton("Excluir"){_,_->mutate(t,null,"DELETE")}.show();true};show()}};card.addView(menu);root.addView(card,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(8)})
  }
  private fun render(){
   if(token.isEmpty()){login();return}
@@ -173,9 +191,9 @@ class MainActivity:Activity(){
   if(Build.VERSION.SDK_INT>=35)frame.setOnApplyWindowInsetsListener{v,i->val bars=i.getInsets(android.view.WindowInsets.Type.systemBars());v.setPadding(bars.left,bars.top,bars.right,bars.bottom);i}
   val all=(0 until rows.length()).map{rows.getJSONObject(it)}
   if(page<=1){
-   val today=all.filter{occurs(it,java.time.LocalDate.now())};val done=today.count{it.optBoolean("completed")}
+   val today=all.filter{occurs(it,java.time.LocalDate.now())&&!Occurrences.excluded(it,java.time.LocalDate.now().toString())};val done=today.count{Occurrences.done(it,java.time.LocalDate.now().toString())}
    if(page==0&&appearance.getBoolean("summary",true)){val summary=LinearLayout(this).apply{orientation=1;background=rounded(blue,16);setPadding(dp(14),dp(10),dp(14),dp(10))};summary.addView(text("Minha agenda · Hoje",16f).apply{setTextColor(Color.WHITE)});summary.addView(text("${today.size} tarefas   ·   $done concluídas   ·   ${today.size-done} pendentes",14f).apply{setTextColor(Color.WHITE)});root.addView(summary)}
-   val tools=LinearLayout(this);weighted(tools,btn("Hoje"){selectedDay=java.time.LocalDate.now();filter=0;render()});weighted(tools,btn(if(filter==1)"Por data" else "Todas"){filter=if(filter==1)0 else 1;render()});root.addView(tools);val modes=LinearLayout(this);listOf("Dia","Semana","Mês").forEachIndexed{i,label->weighted(modes,btn(label){agendaMode=i;filter=0;render()}.apply{if(agendaMode==i){background=rounded(blue,12);setTextColor(Color.WHITE)}})};root.addView(modes);calendar();root.addView(heading(if(filter==1)"Todas as tarefas" else "Tarefas de "+selectedDay.format(java.time.format.DateTimeFormatter.ofPattern("dd/MM"))));val list=all.filter{(filter==1||occurs(it,selectedDay))&&(appearance.getBoolean("show_done",true)||!it.optBoolean("completed"))};if(list.isEmpty())root.addView(text("Nenhuma tarefa nesta data",14f));list.sortedBy{it.optString("task_time")}.forEach{taskCard(it)}
+   val tools=LinearLayout(this);weighted(tools,btn("Hoje"){selectedDay=java.time.LocalDate.now();filter=0;render()});weighted(tools,btn(if(filter==1)"Por data" else "Todas"){filter=if(filter==1)0 else 1;render()});root.addView(tools);val modes=LinearLayout(this);listOf("Dia","Semana","Mês").forEachIndexed{i,label->weighted(modes,btn(label){agendaMode=i;filter=0;render()}.apply{if(agendaMode==i){background=rounded(blue,12);setTextColor(Color.WHITE)}})};root.addView(modes);calendar();root.addView(heading(if(filter==1)"Todas as tarefas" else "Tarefas de "+selectedDay.format(java.time.format.DateTimeFormatter.ofPattern("dd/MM"))));val list=all.filter{(filter==1||occurs(it,selectedDay))&&!Occurrences.excluded(it,selectedDay.toString())&&(appearance.getBoolean("show_done",true)||!Occurrences.done(it,selectedDay.toString()))};if(list.isEmpty())root.addView(text("Nenhuma tarefa nesta data",14f));list.sortedBy{it.optString("task_time")}.forEach{taskCard(it)}
   }else if(page==2){root.addView(heading("Alarmes"));root.addView(btn("Configurações do alarme"){startActivity(Intent(this,AlarmSettings::class.java))});all.filter{it.optBoolean("alarm_enabled")}.forEach{t->taskCard(t);val local=Store.find(this,t.getString("id").hashCode());val at=local?.optLong("at",-1)?:-1L;root.addView(text(if(local?.optBoolean("scheduled")==true&&at>System.currentTimeMillis())"Agendado: "+SimpleDateFormat("dd/MM HH:mm",Locale.getDefault()).format(Date(at)) else "Sem alarme futuro confirmado",12f))}}
   else{root.addView(heading("Ajustes"));appearanceSettings();root.addView(btn("Sincronizar agora"){sync()});root.addView(btn("Configurações do alarme"){startActivity(Intent(this,AlarmSettings::class.java))});if(!Settings.canDrawOverlays(this))root.addView(btn("Permitir tela cheia sobre outros aplicativos"){startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:$packageName")))});if(Build.VERSION.SDK_INT>=31&&!getSystemService(AlarmManager::class.java).canScheduleExactAlarms())root.addView(btn("Permitir alarmes exatos"){startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,Uri.parse("package:$packageName")))});if(Build.VERSION.SDK_INT>=34&&!getSystemService(NotificationManager::class.java).canUseFullScreenIntent())root.addView(btn("Permitir alarmes em tela cheia"){startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,Uri.parse("package:$packageName")))});root.addView(btn("Sair"){if(!busy)logout()})}
   if(page<=1)frame.addView(btn("＋ Nova tarefa"){edit(null)}.apply{background=rounded(blue,16);setTextColor(Color.WHITE)},LinearLayout.LayoutParams(-1,dp(46)).apply{setMargins(dp(16),dp(4),dp(16),dp(4))})
