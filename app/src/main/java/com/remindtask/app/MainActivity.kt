@@ -28,7 +28,7 @@ object Alarms {
  fun channel(c:Context){val n=NotificationChannel("alarms","Alarmes de tarefas",NotificationManager.IMPORTANCE_HIGH);n.enableVibration(true);n.setSound(Settings.System.DEFAULT_ALARM_ALERT_URI,android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM).build());c.getSystemService(NotificationManager::class.java).createNotificationChannel(n)}
 }
 object AlarmActions {
- fun finish(c:Context,id:Int,minutes:Int)=synchronized(SyncLock.lock){
+ fun finish(c:Context,id:Int,minutes:Int): Unit = synchronized(SyncLock.lock){
   val t=Store.find(c,id)?:return
   if(id==AlarmPreferences.TEST_ID && minutes<=0){Store.remove(c,id);c.startService(Intent(c,AlarmSoundService::class.java).setAction("stop").putExtra("id",id));return}
   if(minutes>0){if(!t.has("occurrence_date"))t.put("occurrence_date",Occurrences.date(t.optLong("at")));t.put("at",System.currentTimeMillis()+minutes*60000L);t.put("scheduled",Alarms.schedule(c,t));Store.update(c,t)}
